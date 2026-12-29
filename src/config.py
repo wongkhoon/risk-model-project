@@ -72,15 +72,14 @@ RAW_UNDERWRITING_DATA_PATH: Path = RAW_DATA_DIR / "clarity_underwriting_variable
 # Hyperparameter Artifacts and Registries
 # =============================================================================
 
-REGISTERED_BEST_TRIALS_PATH: Path = MODELS_DIR / "best_trials_CatBoostClassifier.json"
 HYPERPARAM_REGISTRY_PATH: Path = METADATA_DIR / "hyperparameter_registry.json"
-PRODUCTION_PARAMS_PATH: Path = MODELS_DIR / "best_params_catboost_v1.json"
+PRODUCTION_PARAMS_PATH: Path = MODELS_DIR / "best_params_xgboost_v1.json"
 
 # =============================================================================
 # Model Artifacts and Registries
 # =============================================================================
 
-MODEL_PATH: Path = MODELS_DIR / "risk_model_v1.cbm"
+MODEL_PATH = MODELS_DIR / "risk_model_xgboost_v1.ubj"
 BASELINE_PRED_PATH: Path = MODELS_DIR / "baseline_predictions.npy"
 MONITORING_LOG_PATH: Path = MODELS_DIR / "monitoring_log.json"
 TRAIN_METRICS_PATH: Path = MODELS_DIR / "train_metrics.json"

@@ -40,8 +40,12 @@ def predict_batch(data: List[Dict]) -> dict:
         if not data:
             raise ValueError("Input batch is empty.")
 
-        df = pd.DataFrame(data)
-        predictions = get_model_instance().predict_batch(df)
+        # Check keys before pandas fills omitted fields. Explicit nulls are allowed.
+        model = get_model_instance()
+        expected = set(model.expected_features)
+        if any(row.keys() != expected for row in data):
+            raise ValueError("Each loan must include exactly the expected features.")
+        predictions = model.predict_batch(pd.DataFrame(data))
         return {"predictions": predictions.tolist()}
 
     except Exception as exc:

@@ -28,21 +28,12 @@ population and feature structure.
 
 from __future__ import annotations
 
-import io
 import json
-from functools import reduce
 
 import numpy as np
 import pandas as pd
 
-from src.config import (
-    BATCH_KEY_COLUMN,
-    GROUP_COLUMN,
-    PRODUCTION_PARAMS_PATH,
-    TARGET_COLUMN,
-)
-
-# Import the centralized logging configuration shared by all entry points
+from src.config import BATCH_KEY_COLUMN, MODELS_DIR
 from src.logging_config import setup_logging
 
 # Create a named logger for this script.
@@ -85,12 +76,15 @@ PREFIX_MAP = {
 }
 
 
+PRODUCTION_PARAMS_PATH = MODELS_DIR / "best_params_xgboost_v1.json"
+
+
 def _load_expected_features() -> list[str]:
     """Load frozen feature schema from production configuration."""
     if not PRODUCTION_PARAMS_PATH.exists():
         raise FileNotFoundError(
             f"Production params not found at {PRODUCTION_PARAMS_PATH}. "
-            "Run prepare_production_params.py first."
+            "Check the XGBoost configuration."
         )
 
     with PRODUCTION_PARAMS_PATH.open("r", encoding="utf-8") as file_obj:
@@ -252,21 +246,12 @@ def _aggregate_payments(payment_df: pd.DataFrame) -> pd.DataFrame:
         }
     )
 
-    # Merge all payment feature tables.
-    dfs_to_merge = [sum_df, days_btw_pymts, num_agg, cat_agg]
-    merged_payment = reduce(
-        lambda left, right: pd.merge(left, right, on=BATCH_KEY_COLUMN, how="inner"),
-        dfs_to_merge,
-    )
+    # Keep one row per non-null loan ID, including loans with only rejected payments.
+    result = payment_df[[BATCH_KEY_COLUMN]].dropna().drop_duplicates()
+    for summary in (sum_df, days_btw_pymts, num_agg, cat_agg, earliest_df):
+        result = result.merge(summary, on=BATCH_KEY_COLUMN, how="left", validate="one_to_one")
 
-    agg_payment_df = pd.merge(
-        merged_payment,
-        earliest_df,
-        on=BATCH_KEY_COLUMN,
-        how="outer",
-    )
-
-    return agg_payment_df
+    return result
 
 
 def _apply_historical_type_logic(df: pd.DataFrame) -> pd.DataFrame:
@@ -356,176 +341,28 @@ def build_features(
     modeling table was built.
     """
 
-    expected_features = _load_expected_features()
+    cfg = json.loads(PRODUCTION_PARAMS_PATH.read_bytes())
+    loan, pay, cu = map(_strip_object_columns, (loan_df, ach_df, underwriting_df))
+    cu = _rename_underwriting_columns(cu).dropna(subset=["underwritingid"])
+    cu["clearfraudscore"] = pd.to_numeric(cu["clearfraudscore"])
+    pay["paymentDate"] = pd.to_datetime(pay["paymentDate"], format="ISO8601")
+    for col in loan.columns.intersection(["applicationDate", "originatedDate"]):
+        loan[col] = pd.to_datetime(loan[col], format="ISO8601")
+    # Only absent payment summaries get zero. Keep existing nulls.
+    agg = _aggregate_payments(pay.dropna(subset=["loanId"]).reset_index(drop=True))
+    prefixes = ("cnt_", "sum_", "min_", "max_", "mean_", "med_", "std_")
+    buckets = [c for c in cfg["feature_columns"] if c.startswith(prefixes) and not c.endswith("_days_btw_pymts")]
+    agg = agg.reindex(columns=agg.columns.union(buckets, sort=False), fill_value=0)
+    loan = loan.dropna(subset=["clarityFraudId", "loanId"])
+    linked = cu.merge(loan, left_on="underwritingid", right_on="clarityFraudId", validate="one_to_many")
+    joined = linked.merge(agg, on="loanId", validate="one_to_one")
 
-    # Defensive copies and string cleanup.
-    loan_df = _strip_object_columns(loan_df.copy())
-    ach_df = _strip_object_columns(ach_df.copy())
-    underwriting_df = _strip_object_columns(underwriting_df.copy())
-
-    # Parse known date fields where present.
-    if "applicationDate" in loan_df.columns:
-        loan_df["applicationDate"] = pd.to_datetime(loan_df["applicationDate"], errors="coerce")
-    if "originatedDate" in loan_df.columns:
-        loan_df["originatedDate"] = pd.to_datetime(loan_df["originatedDate"], errors="coerce")
-    if "paymentDate" in ach_df.columns:
-        ach_df["paymentDate"] = pd.to_datetime(ach_df["paymentDate"], errors="coerce")
-
-    # Underwriting historical column normalization.
-    underwriting_df = _rename_underwriting_columns(underwriting_df)
-
-    required_loan_cols = {BATCH_KEY_COLUMN, "clarityFraudId"}
-    required_underwriting_cols = {"underwritingid"}
-    required_payment_cols = {
-        BATCH_KEY_COLUMN,
-        "paymentDate",
-        "paymentAmount",
-        "paymentStatus",
-        "principal",
-        "fees",
-        "isCollection",
-        "paymentReturnCode",
-    }
-
-    missing_loan = required_loan_cols - set(loan_df.columns)
-    missing_underwriting = required_underwriting_cols - set(underwriting_df.columns)
-    missing_payment = required_payment_cols - set(ach_df.columns)
-
-    if missing_loan:
-        raise ValueError(f"loan_df missing required columns: {sorted(missing_loan)}")
-    if missing_underwriting:
-        raise ValueError(
-            f"underwriting_df missing required columns: {sorted(missing_underwriting)}"
-        )
-    if missing_payment:
-        raise ValueError(f"ach_df missing required columns: {sorted(missing_payment)}")
-
-    logger.info("Aggregating ACH/payment data to loan level...")
-    agg_payment_df = _aggregate_payments(ach_df)
-
-    logger.info("Merging underwriting and loan data...")
-    cuv_loan_df = pd.merge(
-        underwriting_df,
-        loan_df,
-        left_on="underwritingid",
-        right_on="clarityFraudId",
-        how="inner",
-    )
-
-    logger.info("Merging matched underwriting/loan with payment aggregates...")
-    combined_df = pd.merge(
-        cuv_loan_df,
-        agg_payment_df,
-        on=BATCH_KEY_COLUMN,
-        how="inner",
-    )
-
-    # -------------------------------------------------------------------
-    # Preserve identifying columns from the merged dataset BEFORE any
-    # column drops. These are needed so every prediction can be traced
-    # back to its source loan record. They are returned separately so
-    # they are never accidentally used as model inputs.
-    # -------------------------------------------------------------------
-    available_ids = [col for col in ID_COLUMNS if col in combined_df.columns]
-    if available_ids:
-        logger.info("Preserving identifying columns: %s", available_ids)
-        id_df = combined_df[available_ids].reset_index(drop=True)
-    else:
-        logger.warning("No identifying columns found in merged dataset.")
-        id_df = pd.DataFrame()
-
-    # Historical redundant column drops.
-    redundant_description_cols = [
-        "cfindvrfy.phonematchtypedescription",
-        "cfindvrfy.ssnnamereasoncodedescription",
-        "cfindvrfy.nameaddressreasoncodedescription",
-    ]
-
-    redundant_count_cols = (
-        [col for col in combined_df.columns if col.startswith("cnt_fees_")]
-        + [col for col in combined_df.columns if col.startswith("cnt_principal_")]
-        + [col for col in combined_df.columns if col.startswith("cnt_pymtAmt_")]
-    )
-
-    cols_to_drop = [
-        col
-        for col in (redundant_description_cols + redundant_count_cols)
-        if col in combined_df.columns
-    ]
-    feature_df = combined_df.drop(columns=cols_to_drop, errors="ignore")
-
-    # Ensure target/group are not used for inference features if present.
-    feature_df = feature_df.drop(
-        columns=[col for col in [TARGET_COLUMN, GROUP_COLUMN] if col in feature_df.columns],
-        errors="ignore",
-    )
-
-    # Apply historical dtype shaping where practical.
-    feature_df = _apply_historical_type_logic(feature_df)
-
-    # Strict alignment to frozen training schema for historical parity.
-    actual_columns = set(feature_df.columns)
-    expected_columns = set(expected_features)
-
-    missing_features = expected_columns - actual_columns
-    extra_columns = actual_columns - expected_columns
-
-    buffer = io.StringIO()
-    feature_df.info(buf=buffer, verbose=True)
-    logger.info("feature_df schema summary:\n%s", buffer.getvalue())
-
-    cols_to_check = [BATCH_KEY_COLUMN, "underwritingid", "clarityFraudId"]
-    available_cols = [c for c in cols_to_check if c in feature_df.columns]
-    total_rows = len(feature_df)
-    missing_counts = feature_df[available_cols].isna().sum()
-    rows_any_missing = feature_df[available_cols].isna().any(axis=1).sum()
-    logger.info(
-        "Missing values per column (total rows: %d):\n%s\n\nRows with any missing: %d (%.2f%%)",
-        total_rows,
-        missing_counts.to_string(),
-        rows_any_missing,
-        rows_any_missing / total_rows * 100,
-    )
-
-    if missing_features:
-        logger.warning(
-            "Adding missing expected features with default values: %s",
-            sorted(missing_features),
-        )
-        for col in missing_features:
-            feature_df[col] = 0
-
-    if extra_columns:
-        logger.info("Dropping extra non-model columns: %s", sorted(extra_columns))
-
-    feature_df = feature_df.reindex(columns=expected_features)
-
-    # Final CatBoost-safe normalization.
-    feature_df = feature_df.fillna(np.nan)
-
-    # Handle Pandas Nullable Extension Types (Ints and Booleans)
-    ext_cols = feature_df.select_dtypes(
-        include=["Int8", "Int16", "Int32", "Int64", "boolean"]
-    ).columns.tolist()
-    if ext_cols:
-        feature_df[ext_cols] = feature_df[ext_cols].astype("float64")
-
-    # Identify categorical features explicitly marked as pandas "category" dtype.
-    cat_cols = feature_df.select_dtypes(include=["category"]).columns.tolist()
-    if cat_cols:
-        logger.info("Categorical columns detected: %s", sorted(cat_cols))
-
-        buffer = io.StringIO()
-        feature_df[cat_cols].info(buf=buffer, verbose=True)
-        logger.info("Categorical columns schema summary:\n%s", buffer.getvalue())
-
-        logger.info(
-            "overallmatchreasoncode value counts (including NaNs):\n%s",
-            feature_df["cfindvrfy.overallmatchreasoncode"].value_counts(dropna=False),
-        )
-
-    # Convert categorical columns to string for CatBoost compatibility
-    for col in cat_cols:
-        feature_df[col] = feature_df[col].astype(str)
-
-    return feature_df, id_df
+    # Select raw predictors strictly and use the trained category order.
+    raw = joined[cfg["feature_columns"]].astype(object)
+    types = dict.fromkeys(raw, "Float32")
+    types.update({c: pd.CategoricalDtype(v) for c, v in cfg["categories"].items()})
+    X = raw.astype(types)
+    if X.empty or not X.isna().equals(raw.isna()) or np.isinf(X.select_dtypes("number")).any(axis=None):
+        raise ValueError("No matches, unknown category or invalid number")
+    logger.info("XGBoost | Loans %d | Predictors %d", *X.shape)
+    return X, joined[[c for c in ID_COLUMNS if c in joined]].copy()
