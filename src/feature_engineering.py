@@ -151,6 +151,12 @@ def _aggregate_payments(payment_df: pd.DataFrame) -> pd.DataFrame:
             f"payment_df missing required columns for aggregation: {sorted(missing_payment_cols)}"
         )
 
+    # Reject missing flags, text and numbers, including 0 and 1.
+    flags = payment_df["isCollection"]
+    if not isinstance(flags, pd.Series) or not all(isinstance(v, (bool, np.bool_)) for v in flags):
+        raise ValueError("isCollection requires a Boolean on every payment")
+    payment_df = payment_df.dropna(subset=[BATCH_KEY_COLUMN]).reset_index(drop=True)
+
     # Historical logic: treat missing paymentStatus as "None".
     payment_df["paymentStatus_recode"] = payment_df["paymentStatus"].fillna("None")
 
@@ -349,7 +355,7 @@ def build_features(
     for col in loan.columns.intersection(["applicationDate", "originatedDate"]):
         loan[col] = pd.to_datetime(loan[col], format="ISO8601")
     # Only absent payment summaries get zero. Keep existing nulls.
-    agg = _aggregate_payments(pay.dropna(subset=["loanId"]).reset_index(drop=True))
+    agg = _aggregate_payments(pay)
     prefixes = ("cnt_", "sum_", "min_", "max_", "mean_", "med_", "std_")
     buckets = [c for c in cfg["feature_columns"] if c.startswith(prefixes) and not c.endswith("_days_btw_pymts")]
     agg = agg.reindex(columns=agg.columns.union(buckets, sort=False), fill_value=0)

@@ -98,3 +98,31 @@ def test_invalid_probabilities(side, bad, monkeypatch):
     args = (bad, [0.5]) if side == 0 else ([0.5], bad)
     with pytest.raises(ValueError):
         drift(*args)
+
+
+# Synthetic loan with two rejections, alone and with 119 other loans.
+@pytest.mark.parametrize("pair,counts", [
+    ([False, False], [0, 2]), ([True, True], [2, 0]), ([np.bool_(True), False], [1, 1]),
+    ([None, None], None), (None, None),
+] + [([False, bad], None) for bad in (None, pd.NA, np.nan, 0, 1, 0.0, 1.0, "", "0", "1", "True", "False", "yes")])
+def test_collection_flags(pair, counts, tmp_path, monkeypatch):
+    fields = ["cnt_pymtStatus_Rejected", "sum_pymtAmt_Rejected", "cnt_custom", "cnt_non custom"]
+    cfg = tmp_path / "schema.json"
+    cfg.write_text(json.dumps(dict(feature_columns=fields, categories={})))
+    monkeypatch.setattr(fe, "PRODUCTION_PARAMS_PATH", cfg)
+    for n in (1, 120):
+        ids = list(range(1, n + 1))
+        loans = pd.DataFrame(dict(loanId=ids, clarityFraudId=ids))
+        cu = pd.DataFrame(dict(underwritingid=ids, clearfraudscore=0))
+        pay = pd.DataFrame(dict(loanId=[1] + ids, paymentDate=pd.date_range("2026-01-01", periods=n+1),
+            paymentStatus=["Rejected"]*2 + ["Complete"]*(n-1), paymentAmount=[100, 200] + [50]*(n-1),
+            principal=[90, 180] + [45]*(n-1), fees=[10, 20] + [5]*(n-1), paymentReturnCode=None))
+        if pair is not None:
+            pay["isCollection"] = pd.Series(pair + [i % 2 == 0 for i in ids[1:]], dtype=object)
+        if counts is None:
+            with pytest.raises(ValueError, match="isCollection"):
+                fe.build_features(loans, pay, cu)
+        else:
+            x, keys = fe.build_features(loans, pay, cu)
+            assert len(x) == n
+            assert x.loc[keys.loanId == 1].values.tolist() == [[2, 300] + counts]
