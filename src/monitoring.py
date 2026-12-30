@@ -8,6 +8,7 @@ import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import numpy as np
 from scipy.stats import ks_2samp
 
 from src.config import MONITORING_LOG_PATH
@@ -15,10 +16,12 @@ from src.config import MONITORING_LOG_PATH
 
 def check_prediction_drift(baseline_predictions, new_predictions) -> dict:
     """Compare baseline and new prediction distributions using a KS test."""
-    if len(baseline_predictions) == 0 or len(new_predictions) == 0:
-        raise ValueError("Both baseline and new predictions must be non-empty.")
-
+    # Reject invalid probability vectors before testing for drift.
+    for a in map(np.asarray, (baseline_predictions, new_predictions)):
+        if a.ndim != 1 or not a.size or a.dtype.kind not in "iuf" or not ((0 <= a) & (a <= 1)).all():
+            raise ValueError("Expected a nonempty vector of finite probabilities in [0, 1].")
     stat, p_value = ks_2samp(baseline_predictions, new_predictions)
+    if not (0 <= stat <= 1 and 0 <= p_value <= 1): raise ValueError("Invalid KS result")
 
     return {
         "timestamp_malaysia": datetime.now(ZoneInfo("Asia/Kuala_Lumpur")).isoformat(),

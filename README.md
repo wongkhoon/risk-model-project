@@ -1,113 +1,25 @@
-# Risk Model — End-to-End Credit Risk Pipeline
+# Loan status classification with XGBoost
 
-> Production-style ML pipeline that predicts loan default risk using CatBoost,
-> with a registry system, inference API, and drift monitoring. Originally a
-> take-home assessment, extended into a full reproducible pipeline.
+This independent extension classifies recorded loan status from linked loan, underwriting and payment data. A loan with only two rejected payments of 100 and 200 must retain both attempts and their total of 300, whether scored alone or in a batch.
 
-![CI](https://github.com/wongkhoon/risk-model-project/actions/workflows/ci.yml/badge.svg)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![License](https://img.shields.io/badge/license-MIT-green)
+For local checks, run python -m pip install -r requirements-tools.txt and python -m pre_commit install in each clone.
+Run python -I -B check_personal_paths.py before publishing if you bypass hooks.
+CI checks the current snapshot after a push. Existing history stays public.
 
----
+## Run the tests on Windows with Python 3.11
 
-## 🎯 Highlights
-- **Reproducible training** with dataset / hyperparameter / model registries (`metadata/*.json`)
-- **CatBoost classifier** with hyperparameter trial tracking
-- **Inference API** (`app.py`) servicing simulated production batches
-- **Drift monitoring** (`monitoring.py` → `monitoring_log.json`) tracking score-distribution stability
-- **One-command pipeline** via `.bat` / `.ps1` launchers
+    py -3.11 -m venv .venv
+    ./.venv/Scripts/python.exe -m pip install -r requirements-dev.txt
+    ./.venv/Scripts/python.exe -m pytest tests
 
----
+Synthetic tests cover payment totals, individual and batch scoring, missing versus zero, FastAPI validation and drift monitoring. The full pipeline and live API require private inputs or models excluded here.
 
-## 🏗️ Architecture
+## Historical results and limitations
 
-```
-raw_data/  →  feature_engineering.py  →  data/clean_df.parquet
-                                              ↓
-                          register_dataset.py  → metadata/dataset_registry.json
-                                              ↓
-                          register_hyperparams.py + train.py  → models/risk_model_v1.cbm
-                                              ↓                    ↓
-                          inference_pipeline.py            models/train_metrics.json
-                                              ↓
-                              simulation/predictions.parquet
-                                              ↓
-                                    monitoring.py  → monitoring_log.json
-```
+Of 400 trials across four models, XGBoost trial 64 had the lowest mean log loss in five-fold borrower cross-validation. The final fit used 25,838 loans and 61 rounds.
 
-| Layer | Module |
-|---|---|
-| Configuration | `src/config.py`, `src/logging_config.py` |
-| Registries | `src/register_dataset.py`, `register_hyperparams.py`, `register_model.py`, `register_baseline.py` |
-| Feature engineering | `src/feature_engineering.py` |
-| Training | `src/train.py` |
-| Inference | `src/predict.py`, `src/inference_pipeline.py` |
-| Simulation | `src/build_simulated_batch.py` |
-| Monitoring | `src/monitoring.py` |
-| API | `app.py`, `test_api.py` |
+The previously used holdout of 6,474 loans yielded ROC-AUC 0.9739, average precision 0.9772 and log loss 0.1875. ROC-AUC was 0.8405 on 842 recent loans and 0.9831 on 5,566 other loans with no shared borrowers.
 
----
+Using the last application day (18 March 2017) as a proxy cutoff left 474 recent loans with eligible payments. On those same loans, removing later payments reduced ROC-AUC from 0.8085 to 0.6577 with the model and labels fixed.
 
-## 🚀 Quickstart
-
-```bash
-# 1. Clone
-git clone https://github.com/wongkhoon/risk-model-project.git
-cd risk-model-project
-
-# 2. Create environment
-python -m venv venv
-.\venv\Scripts\Activate.ps1     # Windows
-# source venv/bin/activate      # macOS/Linux
-pip install -r requirements.txt
-
-# 3. Place raw CSVs into raw_data/
-#    (clarity_underwriting_variables.csv, loan.csv, payment.csv)
-
-# 4. Run the full pipeline
-.\01_run_pipeline.bat
-
-# 5. Launch the API
-.\02_run_api.bat
-
-# 6. Smoke-test the API
-.\03_test_api.bat
-```
-
----
-
-## 📊 Results
-
-Performance on the **held-out test set** (never seen during training or hyperparameter tuning):
-
-| Metric | Value |
-|---|---|
-| ROC-AUC | 0.9725252939828957 |
-| Log Loss | 0.19387453663052417 |
-
-(Full report: `models/train_metrics.json`)
-
-> **Note on production metrics:** ROC-AUC / Log Loss require ground-truth labels,
-> which only become available once loans mature. Production health is tracked via
-> **score-distribution drift** in `monitoring.py` as a leading indicator until
-> outcome labels materialize.
-
----
-
-## 🧪 Testing
-
-```bash
-pytest
-```
-
----
-
-## 🔐 Data Privacy
-Raw data files are **not included** in this repository.
-The pipeline expects three CSVs in `raw_data/` matching the schemas
-described in the original take-home brief.
-
----
-
-## 📄 License
-MIT
+Payment dates cannot show when statuses became known. Do not use these scores for underwriting. Predicting future default requires decision-time inputs, a defined horizon and a fresh later cohort.

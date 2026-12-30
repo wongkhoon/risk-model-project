@@ -1,6 +1,11 @@
 # Runs automatically on `git commit` to enforce code style.
 # Zero impact on existing scripts.
 repos:
+  - repo: local
+    hooks:
+      - {id: personal-paths, name: Check staged paths, language: unsupported,
+         entry: python -I -B check_personal_paths.py,
+         pass_filenames: false, always_run: true, fail_fast: true}
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:
@@ -13,12 +18,12 @@ repos:
       - id: check-merge-conflict      # Block unresolved merge markers
 
   - repo: https://github.com/psf/black
-    rev: 24.4.2
+    rev: 26.3.1
     hooks:
       - id: black
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.4.4
+    rev: v0.15.12
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix]
