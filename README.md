@@ -2,7 +2,11 @@
 
 This independent extension classifies recorded loan status from linked loan, underwriting and payment data. A loan with only two rejected payments of 100 and 200 must retain both attempts and their total of 300, whether scored alone or in a batch.
 
-## Run 34 tests on Windows with Python 3.11
+For local checks, run python -m pip install -r requirements-tools.txt and python -m pre_commit install in each clone.
+Run python -I -B check_personal_paths.py before publishing if you bypass hooks.
+CI checks the current snapshot after a push. Existing history stays public.
+
+## Run the tests on Windows with Python 3.11
 
     py -3.11 -m venv .venv
     ./.venv/Scripts/python.exe -m pip install -r requirements-dev.txt

@@ -1,6 +1,11 @@
 # Runs automatically on `git commit` to enforce code style.
 # Zero impact on existing scripts.
 repos:
+  - repo: local
+    hooks:
+      - {id: personal-paths, name: Check staged paths, language: unsupported,
+         entry: python -I -B check_personal_paths.py,
+         pass_filenames: false, always_run: true, fail_fast: true}
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
     hooks:

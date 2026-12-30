@@ -11,6 +11,8 @@
 !/03_test_api.bat
 !/README.md
 !/app.py
+!/check_personal_paths.py
+!/tests/test_personal_paths.py
 !/pyproject.toml
 !/requirements-dev.txt
 !/requirements-tools.txt
