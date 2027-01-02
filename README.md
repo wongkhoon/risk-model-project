@@ -8,10 +8,10 @@
 
 This project is an independent extension of my original [data science take-home assessment](https://github.com/wongkhoon/DS-Assessment). I turned the notebook analysis into a Python pipeline for training, batch scoring and monitoring changes in model scores. I added a FastAPI endpoint for batch scoring and regression tests to check that the same loan receives the same score alone and in a batch.
 
-The current XGBoost model uses 268 features from loan, underwriting and payment records to classify **recorded loan status**. I grouped the original statuses into two classes.
+The current XGBoost model uses 268 features from loan, underwriting and payment records to classify **recorded current loan status**. I grouped the original statuses into two classes.
 
-- **Adverse** includes internal and external collections, returned items, settled bankruptcies and charge-offs, including those later paid off.
-- **Non-adverse** includes loans paid off in full or through settlement, new loans, loans pending payoff, voided records and withdrawn applications. A new loan can still default later, so this label does not guarantee repayment.
+- **Risky** includes internal and external collections, returned items, settled bankruptcies and charge-offs, including those later paid off.
+- **Safe** includes loans paid off in full or through settlement, new loans, loans pending payoff, voided records and withdrawn applications. A new loan can still default later, so this label does not guarantee repayment.
 
 **Key finding**
 
